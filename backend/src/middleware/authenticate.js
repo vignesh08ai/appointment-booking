@@ -1,81 +1,40 @@
 'use strict';
 
-const { verifyAccessToken } = require('../utils/jwt');
-const { sendError } = require('../utils/response');
+const jwt = require('jsonwebtoken');
 const { getDb } = require('../config/database');
 
 /**
- * Extracts the Bearer token from the Authorization header.
- * @param {import('express').Request} req
- * @returns {string|null}
+ * Express middleware – validates the Bearer JWT in the Authorization header.
+ * Also checks the revoked_tokens table so logged-out tokens are rejected.
+ *
+ * On success, attaches req.patientId and req.tokenJti to the request.
  */
-const extractBearerToken = (req) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  return authHeader.slice(7);
-};
-
-/**
- * Verifies the JWT access token and attaches the decoded user to req.user.
- * Returns 401 if the token is missing or invalid.
- */
-const authenticate = (req, res, next) => {
-  const token = extractBearerToken(req);
-
-  if (!token) {
-    return sendError(res, {
-      message: 'Authentication required — provide a Bearer token',
-      status: 401,
-      code: 'UNAUTHENTICATED',
-    });
+function authenticate(req, res, next) {
+  const authHeader = req.headers['authorization'];
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ code: 'UNAUTHORIZED', message: 'Authentication required.' });
   }
 
+  const token = authHeader.slice(7);
+  let payload;
   try {
-    const decoded = verifyAccessToken(token);
-
-    // Check user still exists and is active in DB
-    const db = getDb();
-    const user = db
-      .prepare('SELECT id, email, role, is_active FROM users WHERE id = ?')
-      .get(decoded.id);
-
-    if (!user || !user.is_active) {
-      return sendError(res, {
-        message: 'User not found or deactivated',
-        status: 401,
-        code: 'UNAUTHENTICATED',
-      });
-    }
-
-    req.user = { id: user.id, email: user.email, role: user.role };
-    return next();
+    payload = jwt.verify(token, process.env.JWT_SECRET);
   } catch (err) {
-    // JsonWebTokenError, TokenExpiredError → handled by globalErrorHandler
-    return next(err);
+    const code = err.name === 'TokenExpiredError' ? 'TOKEN_EXPIRED' : 'INVALID_TOKEN';
+    return res.status(401).json({ code, message: 'Invalid or expired token.' });
   }
-};
 
-/**
- * Authorisation middleware — restricts access to users with specific roles.
- * @param {...string} roles
- */
-const authorize = (...roles) =>
-  (req, res, next) => {
-    if (!req.user) {
-      return sendError(res, {
-        message: 'Authentication required',
-        status: 401,
-        code: 'UNAUTHENTICATED',
-      });
-    }
-    if (!roles.includes(req.user.role)) {
-      return sendError(res, {
-        message: 'Insufficient permissions',
-        status: 403,
-        code: 'FORBIDDEN',
-      });
-    }
-    return next();
-  };
+  // Check revocation
+  const revoked = getDb()
+    .prepare('SELECT 1 FROM revoked_tokens WHERE jti = ?')
+    .get(payload.jti);
+  if (revoked) {
+    return res.status(401).json({ code: 'TOKEN_REVOKED', message: 'Token has been revoked.' });
+  }
 
-module.exports = { authenticate, authorize };
+  req.patientId = payload.sub;
+  req.tokenJti  = payload.jti;
+  next();
+}
+
+module.exports = { authenticate };
