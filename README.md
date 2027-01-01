@@ -1,32 +1,26 @@
 # Appointment Booking System
 
-A full-stack patient appointment booking system with real-time slot management, automated notifications, and strict business rule enforcement.
-
----
+A full-stack appointment booking system built with Node.js (Express) backend and React frontend, using SQLite as the database.
 
 ## Features
 
-- **REQ01 – Patient Registration & Profile**: Account creation, login/logout, profile view and update with unique email/phone enforcement.
-- **REQ02 – Doctor & Slot Selection**: Search doctors by specialty, view available slots (next 30 days), atomic booking with double-booking prevention.
-- **REQ03 – Appointment Management & Notifications**: View, cancel, and reschedule appointments (2-hour cutoff), booking confirmation and 24-hour reminder notifications via email/SMS.
-
----
+- **REQ00 – Authentication**: Register, login, logout with JWT tokens
+- **REQ01 – Patient Profile**: Register with unique email/phone, update contact details
+- **REQ02 – Doctor & Slot Discovery**: Search doctors by specialty, view available slots (next 30 days)
+- **REQ03 – Booking**: Atomic booking with concurrency protection (no double-booking)
+- **REQ04 – Appointment Management**: View, cancel, reschedule with 2-hour cutoff enforcement
+- **REQ05 – Notifications**: Booking confirmation + 24-hour reminder via email (nodemailer/mock)
 
 ## Tech Stack
 
-| Layer        | Technology                              |
-|-------------|------------------------------------------|
-| Backend      | Node.js + Express.js                    |
-| Database     | SQLite (via better-sqlite3)             |
-| Auth         | JWT (jsonwebtoken) + bcrypt             |
-| Scheduler    | node-cron                               |
-| Email        | Nodemailer (configurable SMTP)          |
-| SMS          | Twilio SDK (configurable)               |
-| Frontend     | React 18 + Vite + Tailwind CSS          |
-| HTTP Client  | Axios                                   |
-| Validation   | express-validator (backend)             |
-
----
+| Layer      | Technology                  |
+|------------|-----------------------------|
+| Backend    | Node.js, Express            |
+| Database   | SQLite (via better-sqlite3) |
+| Auth       | JWT (jsonwebtoken) + bcrypt |
+| Frontend   | React (Vite)                |
+| Scheduler  | node-cron (reminder worker) |
+| Email      | Nodemailer (configurable)   |
 
 ## Project Structure
 
@@ -34,145 +28,99 @@ A full-stack patient appointment booking system with real-time slot management, 
 appointment-booking/
 ├── backend/
 │   ├── src/
-│   │   ├── config/          # App & DB configuration
-│   │   ├── db/              # Database init & migration scripts
-│   │   ├── middleware/      # Auth, validation, error handling
-│   │   ├── models/          # Data access layer
-│   │   ├── routes/          # Express route handlers
-│   │   ├── services/        # Business logic
-│   │   ├── jobs/            # Scheduled jobs (reminder worker)
-│   │   └── server.js        # Express app entry point
-│   ├── .env.example
-│   └── package.json
-├── frontend/
-│   ├── src/
-│   │   ├── api/             # Axios API client
-│   │   ├── components/      # Reusable UI components
-│   │   ├── context/         # React Context (AuthContext)
-│   │   ├── pages/           # Page-level components
-│   │   └── main.jsx         # React entry point
-│   ├── index.html
-│   └── package.json
-└── README.md
+│   │   ├── config/          # DB init, env config
+│   │   ├── middleware/       # Auth middleware
+│   │   ├── modules/
+│   │   │   ├── auth/        # Login, logout
+│   │   │   ├── patient/     # Registration, profile
+│   │   │   ├── doctor/      # Doctor search, slot listing
+│   │   │   ├── appointment/ # Book, cancel, reschedule
+│   │   │   └── notification/# Email/SMS notification service
+│   │   ├── jobs/            # Reminder scheduler worker
+│   │   └── app.js           # Express app entry
+│   ├── tests/               # Unit & integration tests
+│   ├── package.json
+│   └── .env.example
+└── frontend/
+    ├── src/
+    │   ├── api/             # Axios API client
+    │   ├── components/      # Shared UI components
+    │   ├── pages/           # Route-level pages
+    │   ├── context/         # Auth context
+    │   └── main.jsx
+    ├── package.json
+    └── vite.config.js
 ```
 
----
-
-## Quick Start
+## Getting Started
 
 ### Prerequisites
 - Node.js >= 18
 - npm >= 9
 
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/vignesh08ai/appointment-booking.git
-cd appointment-booking
-```
-
-### 2. Backend Setup
+### Backend Setup
 
 ```bash
 cd backend
-cp .env.example .env
-# Edit .env with your SMTP / Twilio credentials
 npm install
-npm run db:migrate   # Run DB migrations + seed data
-npm run dev          # Start dev server on http://localhost:5000
+cp .env.example .env
+# Edit .env with your SMTP credentials (or leave mock mode)
+npm run seed       # Seeds doctors, specialties, and slots
+npm run dev        # Starts backend on http://localhost:3001
 ```
 
-### 3. Frontend Setup
+### Frontend Setup
 
 ```bash
-cd ../frontend
+cd frontend
 npm install
-npm run dev          # Start React app on http://localhost:5173
+npm run dev        # Starts frontend on http://localhost:5173
 ```
 
----
+### Run Tests
+
+```bash
+cd backend
+npm test
+```
 
 ## Environment Variables (backend/.env)
 
-| Variable                | Description                              | Default              |
-|------------------------|------------------------------------------|----------------------|
-| `PORT`                 | Server port                              | `5000`               |
-| `JWT_SECRET`           | Secret for JWT signing                   | *required*           |
-| `JWT_EXPIRES_IN`       | Token expiry                             | `7d`                 |
-| `DB_PATH`              | SQLite database file path                | `./data/app.db`      |
-| `CLINIC_TIMEZONE`      | Timezone for cutoff/reminder logic       | `America/New_York`   |
-| `NOTIFICATION_CHANNEL` | `email`, `sms`, or `auto`                | `email`              |
-| `SMTP_HOST`            | SMTP server host                         | —                    |
-| `SMTP_PORT`            | SMTP server port                         | `587`                |
-| `SMTP_USER`            | SMTP username                            | —                    |
-| `SMTP_PASS`            | SMTP password                            | —                    |
-| `EMAIL_FROM`           | Sender email address                     | —                    |
-| `TWILIO_ACCOUNT_SID`   | Twilio Account SID (for SMS)             | —                    |
-| `TWILIO_AUTH_TOKEN`    | Twilio Auth Token                        | —                    |
-| `TWILIO_FROM_NUMBER`   | Twilio sender phone number               | —                    |
-| `REMINDER_CRON`        | Cron expression for reminder job         | `*/5 * * * *`        |
+| Variable                | Description                            | Default              |
+|-------------------------|----------------------------------------|----------------------|
+| PORT                    | Backend port                           | 3001                 |
+| JWT_SECRET              | Secret key for JWT signing             | (required)           |
+| JWT_EXPIRES_IN          | JWT expiry duration                    | 7d                   |
+| DB_PATH                 | SQLite file path                       | ./data/app.db        |
+| SMTP_HOST               | SMTP server host                       | (optional)           |
+| SMTP_PORT               | SMTP server port                       | 587                  |
+| SMTP_USER               | SMTP username                          | (optional)           |
+| SMTP_PASS               | SMTP password                          | (optional)           |
+| SMTP_FROM               | From email address                     | noreply@clinic.com   |
+| NOTIFICATION_MOCK       | Set true to log emails instead send    | true                 |
+| CLINIC_TIMEZONE         | Timezone for slot/cutoff calculations  | UTC                  |
 
----
+## API Overview
 
-## API Reference
+| Method | Path | Description |
+|--------|------|-------------|
+| POST   | /api/auth/login | Login |
+| POST   | /api/auth/logout | Logout |
+| POST   | /api/patients/register | Register new patient |
+| GET    | /api/patients/me | Get profile |
+| PUT    | /api/patients/me | Update profile |
+| GET    | /api/specialties | List all specialties |
+| GET    | /api/doctors?specialty= | Search doctors |
+| GET    | /api/doctors/:id/slots | Get available slots |
+| POST   | /api/appointments | Book appointment |
+| GET    | /api/appointments | List upcoming appointments |
+| POST   | /api/appointments/:id/cancel | Cancel appointment |
+| POST   | /api/appointments/:id/reschedule | Reschedule appointment |
 
-### Auth & Patients
+## Security Notes
 
-| Method | Endpoint                        | Description                    |
-|--------|---------------------------------|--------------------------------|
-| POST   | `/api/v1/patients/register`     | Register a new patient         |
-| POST   | `/api/v1/auth/login`            | Login and receive JWT          |
-| POST   | `/api/v1/auth/logout`           | Logout (client-side token drop)|
-| GET    | `/api/v1/patients/me`           | Get own profile                |
-| PUT    | `/api/v1/patients/me`           | Update own profile             |
-
-### Doctors & Slots
-
-| Method | Endpoint                                  | Description                      |
-|--------|-------------------------------------------|----------------------------------|
-| GET    | `/api/v1/doctors?specialty=Cardiology`    | List doctors by specialty        |
-| GET    | `/api/v1/doctors/:doctorId/slots`         | Get available slots (30 days)    |
-
-### Appointments
-
-| Method | Endpoint                                           | Description                      |
-|--------|----------------------------------------------------|----------------------------------|
-| POST   | `/api/v1/appointments`                             | Book a slot (atomic)             |
-| GET    | `/api/v1/appointments`                             | List my appointments             |
-| POST   | `/api/v1/appointments/:id/cancel`                  | Cancel (2-hour cutoff)           |
-| POST   | `/api/v1/appointments/:id/reschedule`              | Reschedule (2-hour cutoff)       |
-
----
-
-## Business Rules Summary
-
-| Rule                              | Enforcement Point               |
-|-----------------------------------|---------------------------------|
-| Unique email + phone              | DB unique index + API 409       |
-| Slots within next 30 days only    | Query filter + API validation   |
-| No double-booking                 | Conditional DB update + 409     |
-| Cancel/reschedule >= 2 hours prior| API checks scheduled_time       |
-| Reminder sent 24h before          | Cron job with idempotency flag  |
-| Confirmation on booking           | Post-booking notification call  |
-
----
-
-## Database
-
-SQLite is used for simplicity and portability. The schema is created via `backend/src/db/migrate.js` and seeded with sample doctors and slots via `backend/src/db/seed.js`.
-
-To reset and reseed:
-```bash
-cd backend
-npm run db:migrate
-```
-
----
-
-## Testing Key Scenarios
-
-1. Register with duplicate email -> expect 409
-2. Book same slot from two sessions simultaneously -> only one succeeds
-3. Cancel an appointment within 2 hours -> expect 403
-4. Reschedule outside 2 hours -> old slot released, new slot booked
-5. Reminder job runs -> sends notifications only to unreached appointments ~24h away
+- Passwords are hashed with bcrypt (salt rounds = 12)
+- JWT tokens expire per JWT_EXPIRES_IN
+- All patient-data endpoints require Authorization: Bearer token
+- Patients can only access their own data
+- Booking uses DB-level unique constraint to prevent double-booking races
