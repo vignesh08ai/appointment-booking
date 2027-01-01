@@ -1,4 +1,4 @@
-# CodemieProject
+# Create repository
 
 A full-stack project and task management application built with Node.js (Express) backend and React (Vite) frontend.
 
