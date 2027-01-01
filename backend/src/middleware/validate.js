@@ -1,35 +1,21 @@
 'use strict';
 
-const { sendError } = require('../utils/response');
+const { validationResult } = require('express-validator');
 
 /**
- * Returns an Express middleware that validates req[target] against a Joi schema.
- *
- * @param {import('joi').Schema} schema  - Joi schema to validate against
- * @param {'body'|'query'|'params'} [target='body'] - Request property to validate
+ * Middleware: runs after express-validator chains.
+ * If there are validation errors, returns 400 with structured error details.
  */
-const validate = (schema, target = 'body') =>
-  (req, res, next) => {
-    const { error, value } = schema.validate(req[target], {
-      abortEarly: false,
-      stripUnknown: true,
+function validate(req, res, next) {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({
+      code: 'VALIDATION_ERROR',
+      message: 'Request validation failed.',
+      errors: errors.array().map((e) => ({ field: e.path, message: e.msg })),
     });
-
-    if (error) {
-      return sendError(res, {
-        message: 'Validation error',
-        status: 400,
-        code: 'VALIDATION_ERROR',
-        details: error.details.map((d) => ({
-          field: d.context?.key ?? d.path?.join('.'),
-          message: d.message.replace(/['"]/g, ''),
-        })),
-      });
-    }
-
-    // Replace the target with the stripped/coerced value from Joi
-    req[target] = value;
-    return next();
-  };
+  }
+  next();
+}
 
 module.exports = { validate };
