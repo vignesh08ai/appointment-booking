@@ -1,126 +1,169 @@
-# Appointment Booking System
+# 🏥 Appointment Booking System
 
-A full-stack appointment booking system built with Node.js (Express) backend and React frontend, using SQLite as the database.
+A full-stack patient appointment booking system built with **Node.js/Express** (backend), **React/TypeScript** (frontend), and **PostgreSQL** (database).
 
 ## Features
 
-- **REQ00 – Authentication**: Register, login, logout with JWT tokens
-- **REQ01 – Patient Profile**: Register with unique email/phone, update contact details
-- **REQ02 – Doctor & Slot Discovery**: Search doctors by specialty, view available slots (next 30 days)
-- **REQ03 – Booking**: Atomic booking with concurrency protection (no double-booking)
-- **REQ04 – Appointment Management**: View, cancel, reschedule with 2-hour cutoff enforcement
-- **REQ05 – Notifications**: Booking confirmation + 24-hour reminder via email (nodemailer/mock)
+- **REQ01 – Patient Registration & Profile**: Register with unique email/phone, update profile details.
+- **REQ02 – Doctor & Slot Selection**: Search doctors by specialty, view available slots (next 30 days), atomic booking with double-booking prevention.
+- **REQ03 – Appointment Management & Notifications**: View/cancel/reschedule appointments (with 2-hour cutoff), automated booking confirmations and 24-hour reminders via SMS/email.
+
+---
 
 ## Tech Stack
 
-| Layer      | Technology                  |
-|------------|-----------------------------|
-| Backend    | Node.js, Express            |
-| Database   | SQLite (via better-sqlite3) |
-| Auth       | JWT (jsonwebtoken) + bcrypt |
-| Frontend   | React (Vite)                |
-| Scheduler  | node-cron (reminder worker) |
-| Email      | Nodemailer (configurable)   |
+| Layer | Technology |
+|---|---|
+| Backend | Node.js, Express, TypeScript |
+| Frontend | React, TypeScript, Tailwind CSS |
+| Database | PostgreSQL (via Prisma ORM) |
+| Auth | JWT (httpOnly cookies) |
+| Notifications | SendGrid (email) + Twilio (SMS) |
+| Background Jobs | node-cron |
+| Containerization | Docker + Docker Compose |
+
+---
 
 ## Project Structure
 
 ```
 appointment-booking/
-├── backend/
+├── backend/                  # Express API
 │   ├── src/
-│   │   ├── config/          # DB init, env config
-│   │   ├── middleware/       # Auth middleware
-│   │   ├── modules/
-│   │   │   ├── auth/        # Login, logout
-│   │   │   ├── patient/     # Registration, profile
-│   │   │   ├── doctor/      # Doctor search, slot listing
-│   │   │   ├── appointment/ # Book, cancel, reschedule
-│   │   │   └── notification/# Email/SMS notification service
-│   │   ├── jobs/            # Reminder scheduler worker
-│   │   └── app.js           # Express app entry
-│   ├── tests/               # Unit & integration tests
-│   ├── package.json
-│   └── .env.example
-└── frontend/
-    ├── src/
-    │   ├── api/             # Axios API client
-    │   ├── components/      # Shared UI components
-    │   ├── pages/           # Route-level pages
-    │   ├── context/         # Auth context
-    │   └── main.jsx
-    ├── package.json
-    └── vite.config.js
+│   │   ├── config/           # Environment configuration
+│   │   ├── controllers/      # Route handlers
+│   │   ├── middleware/       # Auth, error handling, validation
+│   │   ├── services/         # Business logic
+│   │   ├── jobs/             # Background jobs (reminders)
+│   │   ├── utils/            # Helpers (JWT, hashing, dates)
+│   │   ├── validators/       # Zod schemas
+│   │   ├── routes/           # Express routers
+│   │   └── app.ts            # App bootstrap
+│   ├── prisma/
+│   │   ├── schema.prisma     # DB schema
+│   │   └── seed.ts           # Seed data (doctors + slots)
+│   └── package.json
+├── frontend/                 # React SPA
+│   ├── src/
+│   │   ├── components/       # Reusable UI components
+│   │   ├── context/          # Auth context
+│   │   ├── hooks/            # Custom hooks
+│   │   ├── pages/            # Page components
+│   │   ├── services/         # API client
+│   │   └── utils/            # Date/format helpers
+│   └── package.json
+├── docker-compose.yml        # PostgreSQL + App services
+├── .env.example              # Environment template
+└── README.md
 ```
 
-## Getting Started
+---
+
+## Quick Start
 
 ### Prerequisites
-- Node.js >= 18
-- npm >= 9
+- Docker & Docker Compose
+- Node.js 18+
+- npm 9+
 
-### Backend Setup
+### 1. Clone & configure environment
+
+```bash
+git clone https://github.com/vignesh08ai/appointment-booking.git
+cd appointment-booking
+cp .env.example .env
+# Edit .env with your credentials
+```
+
+### 2. Start infrastructure
+
+```bash
+docker-compose up -d postgres
+```
+
+### 3. Start Backend
 
 ```bash
 cd backend
 npm install
-cp .env.example .env
-# Edit .env with your SMTP credentials (or leave mock mode)
-npm run seed       # Seeds doctors, specialties, and slots
-npm run dev        # Starts backend on http://localhost:3001
+npx prisma migrate dev --name init
+npx prisma db seed
+npm run dev
 ```
 
-### Frontend Setup
+Backend runs at http://localhost:5000
+
+### 4. Start Frontend
 
 ```bash
 cd frontend
 npm install
-npm run dev        # Starts frontend on http://localhost:5173
+npm run dev
 ```
 
-### Run Tests
+Frontend runs at http://localhost:5173
 
-```bash
-cd backend
-npm test
+---
+
+## Environment Variables
+
+```env
+DATABASE_URL=postgresql://postgres:password@localhost:5432/appointment_booking
+JWT_SECRET=your-secret-key-change-in-production
+JWT_EXPIRES_IN=24h
+SENDGRID_API_KEY=SG.xxxxxx
+SENDGRID_FROM_EMAIL=noreply@yourapp.com
+TWILIO_ACCOUNT_SID=ACxxxxxx
+TWILIO_AUTH_TOKEN=xxxxxx
+TWILIO_PHONE_NUMBER=+1234567890
+PORT=5000
+NODE_ENV=development
+FRONTEND_URL=http://localhost:5173
 ```
 
-## Environment Variables (backend/.env)
+> Dev mode: If SendGrid/Twilio credentials are not set, notifications are logged to console.
 
-| Variable                | Description                            | Default              |
-|-------------------------|----------------------------------------|----------------------|
-| PORT                    | Backend port                           | 3001                 |
-| JWT_SECRET              | Secret key for JWT signing             | (required)           |
-| JWT_EXPIRES_IN          | JWT expiry duration                    | 7d                   |
-| DB_PATH                 | SQLite file path                       | ./data/app.db        |
-| SMTP_HOST               | SMTP server host                       | (optional)           |
-| SMTP_PORT               | SMTP server port                       | 587                  |
-| SMTP_USER               | SMTP username                          | (optional)           |
-| SMTP_PASS               | SMTP password                          | (optional)           |
-| SMTP_FROM               | From email address                     | noreply@clinic.com   |
-| NOTIFICATION_MOCK       | Set true to log emails instead send    | true                 |
-| CLINIC_TIMEZONE         | Timezone for slot/cutoff calculations  | UTC                  |
+---
 
-## API Overview
+## API Endpoints
 
-| Method | Path | Description |
-|--------|------|-------------|
-| POST   | /api/auth/login | Login |
-| POST   | /api/auth/logout | Logout |
-| POST   | /api/patients/register | Register new patient |
-| GET    | /api/patients/me | Get profile |
-| PUT    | /api/patients/me | Update profile |
-| GET    | /api/specialties | List all specialties |
-| GET    | /api/doctors?specialty= | Search doctors |
-| GET    | /api/doctors/:id/slots | Get available slots |
-| POST   | /api/appointments | Book appointment |
-| GET    | /api/appointments | List upcoming appointments |
-| POST   | /api/appointments/:id/cancel | Cancel appointment |
-| POST   | /api/appointments/:id/reschedule | Reschedule appointment |
+### Auth
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | /api/auth/register | Register new patient |
+| POST | /api/auth/login | Login |
+| POST | /api/auth/logout | Logout |
+| POST | /api/auth/forgot-password | Request password reset |
+| POST | /api/auth/reset-password | Reset password with token |
 
-## Security Notes
+### Patient Profile
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | /api/patient/profile | Get profile |
+| PUT | /api/patient/profile | Update phone/email/preferences |
 
-- Passwords are hashed with bcrypt (salt rounds = 12)
-- JWT tokens expire per JWT_EXPIRES_IN
-- All patient-data endpoints require Authorization: Bearer token
-- Patients can only access their own data
-- Booking uses DB-level unique constraint to prevent double-booking races
+### Doctors & Slots
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | /api/doctors | List doctors (filter by ?specialty=) |
+| GET | /api/doctors/specialties | List all specialties |
+| GET | /api/doctors/:id/slots | Get available slots |
+
+### Appointments
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | /api/appointments | Book appointment |
+| GET | /api/appointments | List patient appointments |
+| PUT | /api/appointments/:id/cancel | Cancel appointment |
+| PUT | /api/appointments/:id/reschedule | Reschedule appointment |
+
+---
+
+## Key Business Rules
+
+1. Unique email and phone per account
+2. Booking limited to next 30 days
+3. Atomic booking prevents double-booking
+4. Cancel/reschedule only allowed more than 2 hours before appointment
+5. Booking confirmation sent immediately
+6. 24-hour reminder sent automatically
