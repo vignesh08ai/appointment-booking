@@ -1,0 +1,97 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Patient ──────────────────────────────────────────────────────────────────
+model Patient {
+  id                  Int       @id @default(autoincrement())
+  name                String
+  age                 Int
+  email               String    @unique
+  phone               String    @unique
+  password_hash       String
+  notification_pref   String    @default("EMAIL") // EMAIL | SMS | BOTH
+  created_at          DateTime  @default(now())
+  updated_at          DateTime  @updatedAt
+
+  appointments        Appointment[]
+  password_reset_tokens PasswordResetToken[]
+
+  @@map("patients")
+}
+
+// ─── Doctor ───────────────────────────────────────────────────────────────────
+model Doctor {
+  id          Int       @id @default(autoincrement())
+  name        String
+  specialty   String
+  department  String
+  created_at  DateTime  @default(now())
+
+  slots        Slot[]
+  appointments Appointment[]
+
+  @@index([specialty])
+  @@map("doctors")
+}
+
+// ─── Slot ─────────────────────────────────────────────────────────────────────
+// A unique combination of doctor + start_time represents one bookable slot.
+model Slot {
+  id          Int       @id @default(autoincrement())
+  doctor_id   Int
+  start_time  DateTime
+  end_time    DateTime
+  is_booked   Boolean   @default(false)
+
+  doctor      Doctor    @relation(fields: [doctor_id], references: [id], onDelete: Cascade)
+  appointment Appointment?
+
+  @@unique([doctor_id, start_time])
+  @@index([doctor_id, start_time, is_booked])
+  @@map("slots")
+}
+
+// ─── Appointment ──────────────────────────────────────────────────────────────
+model Appointment {
+  id               Int       @id @default(autoincrement())
+  patient_id       Int
+  doctor_id        Int
+  slot_id          Int       @unique  // 1:1 — one slot = one appointment
+  appointment_time DateTime
+  status           String    @default("CONFIRMED")  // CONFIRMED | CANCELLED
+  reminder_sent    Boolean   @default(false)
+  created_at       DateTime  @default(now())
+  updated_at       DateTime  @updatedAt
+
+  patient          Patient   @relation(fields: [patient_id], references: [id], onDelete: Cascade)
+  doctor           Doctor    @relation(fields: [doctor_id], references: [id], onDelete: Cascade)
+  slot             Slot      @relation(fields: [slot_id], references: [id], onDelete: Cascade)
+
+  @@index([patient_id, status])
+  @@index([appointment_time, status, reminder_sent])
+  @@map("appointments")
+}
+
+// ─── PasswordResetToken ───────────────────────────────────────────────────────
+model PasswordResetToken {
+  id         Int      @id @default(autoincrement())
+  patient_id Int
+  token      String   @unique
+  expires_at DateTime
+  used       Boolean  @default(false)
+  created_at DateTime @default(now())
+
+  patient    Patient  @relation(fields: [patient_id], references: [id], onDelete: Cascade)
+
+  @@index([token, expires_at])
+  @@map("password_reset_tokens")
+}
