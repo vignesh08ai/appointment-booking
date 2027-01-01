@@ -1,52 +1,20 @@
 'use strict';
 
-const { validationResult } = require('express-validator');
-
 /**
- * validate — Checks express-validator results.
- * Must be placed after the validator chain in routes.
+ * Global Express error-handling middleware.
+ * Catches any error passed via next(err) and returns a consistent JSON structure.
  */
-const validate = (req, res, next) => {
-  const errors = validationResult(req);
-  if (!errors.isEmpty()) {
-    return res.status(422).json({
-      error: 'VALIDATION_ERROR',
-      message: 'Input validation failed.',
-      details: errors.array().map((e) => ({ field: e.path, message: e.msg })),
-    });
-  }
-  next();
-};
-
-/**
- * errorHandler — Global Express error handler.
- * Catches any error passed to next(err).
- */
-const errorHandler = (err, req, res, _next) => {
-  console.error('[ERROR]', err);
-
-  // Duplicate SQLite constraint (UNIQUE violation)
-  if (err.code === 'SQLITE_CONSTRAINT_UNIQUE' || (err.message && err.message.includes('UNIQUE constraint failed'))) {
-    return res.status(409).json({
-      error: 'DUPLICATE_CONTACT',
-      message: 'Email or phone number is already in use.',
-    });
-  }
-
-  const status = err.statusCode || err.status || 500;
+// eslint-disable-next-line no-unused-vars
+function errorHandler(err, req, res, next) {
+  const status = err.status || err.statusCode || 500;
+  const code   = err.code   || 'INTERNAL_ERROR';
   const message = err.message || 'An unexpected error occurred.';
 
-  res.status(status).json({ error: 'SERVER_ERROR', message });
-};
+  if (process.env.NODE_ENV !== 'production') {
+    console.error('[ErrorHandler]', err);
+  }
 
-/**
- * notFound — 404 handler for unmatched routes.
- */
-const notFound = (req, res) => {
-  res.status(404).json({
-    error: 'NOT_FOUND',
-    message: `Route ${req.method} ${req.originalUrl} not found.`,
-  });
-};
+  res.status(status).json({ code, message });
+}
 
-module.exports = { validate, errorHandler, notFound };
+module.exports = { errorHandler };
