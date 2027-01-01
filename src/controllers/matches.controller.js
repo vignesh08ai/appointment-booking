@@ -10,7 +10,7 @@
  *       status      - 'upcoming' | 'live' | 'completed'
  *       tournament  - string (case-insensitive exact match)
  *       date        - 'YYYY-MM-DD'
- *       limit       - number 1–100 (default 50)
+ *       limit       - number 1–MAX_LIMIT (default DEFAULT_LIMIT)
  *       offset      - number ≥ 0   (default 0)
  *
  * Response 200:
@@ -23,19 +23,24 @@
  * Response 500  — unexpected server error.
  */
 
-"use strict";
+'use strict';
 
-const { findMatches } = require("../models/match.model");
+const {
+  getSingletonDb,
+  initializeDb,
+  findMatches,
+  VALID_FORMATS,
+  VALID_STATUSES,
+  DEFAULT_LIMIT,
+  MAX_LIMIT,
+} = require('../models/match.model');
 
-// ---------------------------------------------------------------------------
-// Allowed enum values (single source of truth shared with model DDL)
-// ---------------------------------------------------------------------------
-
-const VALID_FORMATS  = new Set(["Test", "ODI", "T20"]);
-const VALID_STATUSES = new Set(["upcoming", "live", "completed"]);
+// Initialise schema once on first require (idempotent CREATE IF NOT EXISTS)
+const _db = getSingletonDb();
+initializeDb(_db);
 
 // Simple ISO-8601 date pattern: YYYY-MM-DD
-const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 // ---------------------------------------------------------------------------
 // Controller
@@ -43,95 +48,96 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
  * GET /api/matches
- *
- * Validates query parameters, delegates to the model, and returns a
- * structured JSON response.
+ * Query params: format, status, tournament, date, limit, offset
  *
  * @param {import('express').Request}  req
  * @param {import('express').Response} res
- * @param {import('express').NextFunction} next
  */
-function getMatches(req, res, next) {
-  try {
-    const { format, status, tournament, date, limit, offset } = req.query;
+function getMatches(req, res) {
+  const fieldErrors = [];
 
-    // -----------------------------------------------------------------------
-    // Input validation
-    // -----------------------------------------------------------------------
-    const errors = [];
+  const { format, status, tournament, date } = req.query;
+  let { limit, offset } = req.query;
 
-    if (format !== undefined && !VALID_FORMATS.has(format)) {
-      errors.push({
-        param: "format",
-        message: `Must be one of: ${[...VALID_FORMATS].join(", ")}`,
-        received: format,
+  // --- format ---
+  if (format !== undefined && !VALID_FORMATS.has(format)) {
+    fieldErrors.push({
+      path: 'format',
+      message: `Must be one of: ${[...VALID_FORMATS].join(', ')}`,
+    });
+  }
+
+  // --- status ---
+  if (status !== undefined && !VALID_STATUSES.has(status)) {
+    fieldErrors.push({
+      path: 'status',
+      message: `Must be one of: ${[...VALID_STATUSES].join(', ')}`,
+    });
+  }
+
+  // --- date ---
+  if (date !== undefined && !ISO_DATE_RE.test(date)) {
+    fieldErrors.push({
+      path: 'date',
+      message: 'Must be a valid date in YYYY-MM-DD format',
+    });
+  }
+
+  // --- limit ---
+  if (limit !== undefined) {
+    const n = Number(limit);
+    if (!Number.isInteger(n) || n < 1 || n > MAX_LIMIT) {
+      fieldErrors.push({
+        path: 'limit',
+        message: `Must be an integer between 1 and ${MAX_LIMIT}`,
       });
+    } else {
+      limit = n;
     }
+  } else {
+    limit = DEFAULT_LIMIT;
+  }
 
-    if (status !== undefined && !VALID_STATUSES.has(status)) {
-      errors.push({
-        param: "status",
-        message: `Must be one of: ${[...VALID_STATUSES].join(", ")}`,
-        received: status,
+  // --- offset ---
+  if (offset !== undefined) {
+    const n = Number(offset);
+    if (!Number.isInteger(n) || n < 0) {
+      fieldErrors.push({
+        path: 'offset',
+        message: 'Must be a non-negative integer',
       });
+    } else {
+      offset = n;
     }
+  } else {
+    offset = 0;
+  }
 
-    if (date !== undefined && !DATE_PATTERN.test(date)) {
-      errors.push({
-        param: "date",
-        message: "Must be a valid date in YYYY-MM-DD format",
-        received: date,
-      });
-    }
-
-    if (limit !== undefined) {
-      const n = Number(limit);
-      if (!Number.isInteger(n) || n < 1 || n > 100) {
-        errors.push({
-          param: "limit",
-          message: "Must be an integer between 1 and 100",
-          received: limit,
-        });
-      }
-    }
-
-    if (offset !== undefined) {
-      const n = Number(offset);
-      if (!Number.isInteger(n) || n < 0) {
-        errors.push({
-          param: "offset",
-          message: "Must be a non-negative integer",
-          received: offset,
-        });
-      }
-    }
-
-    if (errors.length > 0) {
-      return res.status(400).json({
-        error: {
-          code: "VALIDATION_ERROR",
-          message: "One or more query parameters are invalid",
-          fields: errors,
-        },
-      });
-    }
-
-    // -----------------------------------------------------------------------
-    // Fetch
-    // -----------------------------------------------------------------------
-    const result = findMatches({ format, status, tournament, date, limit, offset });
-
-    return res.status(200).json({
-      matches: result.matches,
-      pagination: {
-        total: result.total,
-        limit: result.limit,
-        offset: result.offset,
+  if (fieldErrors.length > 0) {
+    return res.status(400).json({
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid query parameters',
+        fields: fieldErrors,
       },
     });
+  }
+
+  try {
+    const result = findMatches(
+      { format, status, tournament, date, limit, offset },
+      _db,
+    );
+
+    return res.status(200).json(result);
   } catch (err) {
-    // Delegate to the Express error handler
-    next(err);
+    console.error('[matches.controller] getMatches error:', err);
+    return res.status(500).json({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'An unexpected error occurred',
+      },
+    });
   }
 }
 
