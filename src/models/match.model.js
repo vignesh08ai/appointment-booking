@@ -1,188 +1,183 @@
-/**
- * match.model.js
- *
- * REQ-M01 (Match Discovery) — data model layer.
- *
- * Provides:
- *  - createMatchesTable()  : ensures the matches table exists (SQLite DDL)
- *  - findMatches(filters)  : returns matches filtered by format, tournament, date,
- *                            and/or status (upcoming | live | completed).
- *
- * Database: SQLite via the `better-sqlite3` package (zero-config, file-based,
- * appropriate for a lightweight open-source DB as per project constraints).
- *
- * The DB file path is read from process.env.DB_PATH (default: ./data/cricket.db).
- */
+'use strict';
 
-"use strict";
+const Database = require('better-sqlite3');
+const path = require('path');
 
-const Database = require("better-sqlite3");
-const path = require("path");
-
-// ---------------------------------------------------------------------------
-// DB connection (lazy singleton)
-// ---------------------------------------------------------------------------
-
+// ─── Singleton DB connection ──────────────────────────────────────────────────
 let _db = null;
 
 /**
- * Returns (and lazily creates) the shared SQLite database connection.
- * Calling code can override the path via DB_PATH env var; useful in tests.
+ * Returns the singleton DB instance.
+ * @param {string} [dbPath] - Optional path; defaults to DB_PATH env or './cricket.db'.
+ *                            Pass ':memory:' in tests for full isolation.
  */
-function getDb() {
+function getSingletonDb(dbPath) {
   if (!_db) {
-    const dbPath =
-      process.env.DB_PATH || path.join(__dirname, "..", "..", "data", "cricket.db");
-    _db = new Database(dbPath);
-    _db.pragma("journal_mode = WAL"); // better concurrency
-    _db.pragma("foreign_keys = ON");
+    const resolvedPath = dbPath || process.env.DB_PATH || path.join(__dirname, '../../cricket.db');
+    _db = new Database(resolvedPath);
+    _db.pragma('journal_mode = WAL');
+    _db.pragma('foreign_keys = ON');
   }
   return _db;
 }
 
-// ---------------------------------------------------------------------------
-// DDL — create table if not exists
-// ---------------------------------------------------------------------------
-
 /**
- * Creates the `matches` table when it does not already exist.
- * Should be called once at application startup.
+ * Close and reset the singleton (call in test afterAll).
  */
-function createMatchesTable() {
-  const db = getDb();
+function closeSingletonDb() {
+  if (_db) {
+    _db.close();
+    _db = null;
+  }
+}
+
+// ─── Schema & indexes ─────────────────────────────────────────────────────────
+const VALID_FORMATS   = new Set(['Test', 'ODI', 'T20']);
+const VALID_STATUSES  = new Set(['upcoming', 'live', 'completed']);
+const DEFAULT_LIMIT   = 20;
+const MAX_LIMIT       = 100;
+
+function initializeDb(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS matches (
-      id          TEXT PRIMARY KEY,           -- UUID / slug
-      title       TEXT NOT NULL,              -- e.g. "India vs Australia"
-      format      TEXT NOT NULL               -- 'Test' | 'ODI' | 'T20'
-                    CHECK(format IN ('Test', 'ODI', 'T20')),
-      status      TEXT NOT NULL               -- 'upcoming' | 'live' | 'completed'
-                    CHECK(status IN ('upcoming', 'live', 'completed')),
-      tournament  TEXT,                       -- e.g. "IPL 2025", "ICC World Cup"
-      match_date  TEXT NOT NULL,              -- ISO-8601 date: 'YYYY-MM-DD'
+      match_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+      format      TEXT    NOT NULL CHECK(format IN ('Test','ODI','T20')),
+      status      TEXT    NOT NULL CHECK(status IN ('upcoming','live','completed')),
+      tournament  TEXT    NOT NULL,
+      match_date  TEXT    NOT NULL,  -- ISO-8601 date YYYY-MM-DD
+      team_home   TEXT    NOT NULL,
+      team_away   TEXT    NOT NULL,
       venue       TEXT,
-      team_home   TEXT NOT NULL,
-      team_away   TEXT NOT NULL,
-      created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-      updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
     );
-  `);
 
-  // Index the three most common filter columns for fast lookups.
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_matches_format     ON matches(format);
-    CREATE INDEX IF NOT EXISTS idx_matches_status     ON matches(status);
-    CREATE INDEX IF NOT EXISTS idx_matches_match_date ON matches(match_date);
-    CREATE INDEX IF NOT EXISTS idx_matches_tournament ON matches(tournament);
+    -- Composite indexes aligned with real query shapes (MAJOR-2)
+    CREATE INDEX IF NOT EXISTS idx_matches_status_date
+      ON matches(status, match_date, match_id);
+
+    CREATE INDEX IF NOT EXISTS idx_matches_format_status_date
+      ON matches(format, status, match_date, match_id);
+
+    CREATE INDEX IF NOT EXISTS idx_matches_tournament_date
+      ON matches(tournament, match_date, match_id);
   `);
 }
 
-// ---------------------------------------------------------------------------
-// Query helpers
-// ---------------------------------------------------------------------------
+// ─── Query helpers ────────────────────────────────────────────────────────────
 
 /**
- * Finds matches that satisfy ALL provided filter criteria (AND semantics).
+ * Builds a SELECT with fully-parameterised WHERE clause (BLOCKER-1).
+ * Deterministic ORDER BY with stable tie-breaker (MAJOR-1, MAJOR-3).
  *
- * @param {object} [filters]
- * @param {string}   [filters.format]     - 'Test' | 'ODI' | 'T20'
- * @param {string}   [filters.status]     - 'upcoming' | 'live' | 'completed'
- * @param {string}   [filters.tournament] - exact match (case-insensitive)
- * @param {string}   [filters.date]       - ISO-8601 date 'YYYY-MM-DD' to match match_date
- * @param {number}   [filters.limit]      - max rows to return (default 50, max 100)
- * @param {number}   [filters.offset]     - rows to skip for pagination (default 0)
- *
- * @returns {{ matches: object[], total: number, limit: number, offset: number }}
+ * @param {{ format?, status?, tournament?, date?, limit?, offset? }} filters
+ * @param {Database} db
+ * @returns {{ matches: object[], pagination: object }}
  */
-function findMatches(filters = {}) {
-  const db = getDb();
+function findMatches(filters = {}, db) {
+  const {
+    format,
+    status,
+    tournament,
+    date,
+    limit: rawLimit = DEFAULT_LIMIT,
+    offset: rawOffset = 0,
+  } = filters;
 
-  const { format, status, tournament, date } = filters;
-  const limit = Math.min(Number(filters.limit) || 50, 100);
-  const offset = Math.max(Number(filters.offset) || 0, 0);
+  const limit  = Math.min(Math.max(1, Number(rawLimit)  || DEFAULT_LIMIT), MAX_LIMIT);
+  const offset = Math.max(0, Number(rawOffset) || 0);
 
   const conditions = [];
-  const params = {};
+  const params     = [];
 
   if (format) {
-    conditions.push("format = :format");
-    params.format = format;
+    conditions.push('format = ?');
+    params.push(format);
   }
   if (status) {
-    conditions.push("status = :status");
-    params.status = status;
+    conditions.push('status = ?');
+    params.push(status);
   }
   if (tournament) {
-    conditions.push("LOWER(tournament) = LOWER(:tournament)");
-    params.tournament = tournament;
+    // BLOCKER-1: LIKE binding via param, never interpolation
+    conditions.push('tournament LIKE ?');
+    params.push(`%${tournament}%`);
   }
   if (date) {
-    conditions.push("match_date = :date");
-    params.date = date;
+    conditions.push('match_date = ?');
+    params.push(date);
   }
 
-  const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  // Count for pagination metadata
-  const totalRow = db
-    .prepare(`SELECT COUNT(*) AS total FROM matches ${where}`)
-    .get(params);
+  // MAJOR-3: live first, then upcoming, completed last (newest-first within completed)
+  // MAJOR-1: match_id as final stable tie-breaker
+  const orderBy = `
+    ORDER BY
+      CASE status WHEN 'live' THEN 0 WHEN 'upcoming' THEN 1 ELSE 2 END ASC,
+      CASE WHEN status = 'completed' THEN match_date END DESC,
+      CASE WHEN status != 'completed' THEN match_date END ASC,
+      match_id ASC
+  `;
 
-  // Paginated results — default sort: status priority then date
-  const rows = db
-    .prepare(
-      `SELECT
-         id, title, format, status, tournament,
-         match_date, venue, team_home, team_away,
-         created_at, updated_at
-       FROM matches
-       ${where}
-       ORDER BY
-         CASE status WHEN 'live' THEN 1 WHEN 'upcoming' THEN 2 ELSE 3 END,
-         match_date ASC,
-         id ASC
-       LIMIT :limit OFFSET :offset`
-    )
-    .all({ ...params, limit, offset });
+  const rows = db.prepare(
+    `SELECT * FROM matches ${where} ${orderBy} LIMIT ? OFFSET ?`
+  ).all(...params, limit, offset);
+
+  const total = db.prepare(
+    `SELECT COUNT(*) AS cnt FROM matches ${where}`
+  ).get(...params).cnt;
 
   return {
     matches: rows,
-    total: totalRow.total,
-    limit,
-    offset,
+    pagination: { limit, offset, total },
   };
 }
 
-// ---------------------------------------------------------------------------
-// Seed helper (for development / testing only)
-// ---------------------------------------------------------------------------
+// ─── Seed (dev / test only) ───────────────────────────────────────────────────
 
 /**
- * Inserts a batch of sample matches (idempotent via INSERT OR IGNORE).
- * Not called in production; available for tests and local dev.
- *
- * @param {object[]} matchRows
+ * Inserts sample match rows.
+ * MAJOR-4: throws in production so it can never run silently.
+ * @param {Database} db
  */
-function seedMatches(matchRows) {
-  const db = getDb();
+function seedMatches(db) {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('seedMatches() must not be called in production');
+  }
+
   const insert = db.prepare(`
-    INSERT OR IGNORE INTO matches
-      (id, title, format, status, tournament, match_date, venue, team_home, team_away)
-    VALUES
-      (:id, :title, :format, :status, :tournament, :match_date, :venue, :team_home, :team_away)
+    INSERT INTO matches (format, status, tournament, match_date, team_home, team_away, venue)
+    VALUES (@format, @status, @tournament, @match_date, @team_home, @team_away, @venue)
   `);
 
-  const insertMany = db.transaction((rows) => {
-    for (const row of rows) {
-      insert.run(row);
-    }
+  const seedData = [
+    { format: 'T20',  status: 'upcoming',  tournament: 'ICC World Cup',     match_date: '2025-07-10', team_home: 'India',     team_away: 'Pakistan',   venue: 'Eden Gardens' },
+    { format: 'ODI',  status: 'upcoming',  tournament: 'ICC World Cup',     match_date: '2025-07-15', team_home: 'Australia', team_away: 'England',    venue: 'MCG' },
+    { format: 'Test', status: 'live',      tournament: 'The Ashes',         match_date: '2025-07-01', team_home: 'England',   team_away: 'Australia',  venue: 'Lords' },
+    { format: 'T20',  status: 'completed', tournament: 'IPL',               match_date: '2025-06-20', team_home: 'MI',        team_away: 'CSK',        venue: 'Wankhede' },
+    { format: 'ODI',  status: 'completed', tournament: 'ICC World Cup',     match_date: '2025-06-18', team_home: 'NZ',        team_away: 'SA',         venue: 'Newlands' },
+    { format: 'T20',  status: 'upcoming',  tournament: 'Big Bash League',   match_date: '2025-08-01', team_home: 'SYS',       team_away: 'MLS',        venue: 'SCG' },
+    { format: 'Test', status: 'upcoming',  tournament: 'India vs England',  match_date: '2025-09-10', team_home: 'India',     team_away: 'England',    venue: 'Chepauk' },
+    { format: 'T20',  status: 'live',      tournament: 'IPL',               match_date: '2025-07-02', team_home: 'RCB',       team_away: 'KKR',        venue: 'Chinnaswamy' },
+    { format: 'ODI',  status: 'completed', tournament: 'The Ashes',         match_date: '2025-06-10', team_home: 'England',   team_away: 'Australia',  venue: 'Headingley' },
+    { format: 'T20',  status: 'completed', tournament: 'Big Bash League',   match_date: '2025-06-05', team_home: 'BRS',       team_away: 'PRS',        venue: 'Gabba' },
+  ];
+
+  const seedAll = db.transaction((rows) => {
+    for (const row of rows) insert.run(row);
   });
 
-  insertMany(matchRows);
+  seedAll(seedData);
 }
 
-// ---------------------------------------------------------------------------
-// Exports
-// ---------------------------------------------------------------------------
-
-module.exports = { getDb, createMatchesTable, findMatches, seedMatches };
+module.exports = {
+  getSingletonDb,
+  closeSingletonDb,
+  initializeDb,
+  findMatches,
+  seedMatches,
+  DEFAULT_LIMIT,
+  MAX_LIMIT,
+  VALID_FORMATS,
+  VALID_STATUSES,
+};
