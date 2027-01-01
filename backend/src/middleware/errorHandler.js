@@ -1,79 +1,52 @@
 'use strict';
 
-const logger = require('../utils/logger');
-const { sendError } = require('../utils/response');
+const { validationResult } = require('express-validator');
 
 /**
- * Application-level Error class that carries an HTTP status code.
+ * validate — Checks express-validator results.
+ * Must be placed after the validator chain in routes.
  */
-class AppError extends Error {
-  /**
-   * @param {string} message
-   * @param {number} statusCode
-   * @param {string} [code]
-   */
-  constructor(message, statusCode = 500, code = 'APP_ERROR') {
-    super(message);
-    this.statusCode = statusCode;
-    this.code = code;
-    this.isOperational = true;
-    Error.captureStackTrace(this, this.constructor);
+const validate = (req, res, next) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(422).json({
+      error: 'VALIDATION_ERROR',
+      message: 'Input validation failed.',
+      details: errors.array().map((e) => ({ field: e.path, message: e.msg })),
+    });
   }
-}
-
-/**
- * 404 — Route not found.
- */
-const notFoundHandler = (req, res) => {
-  sendError(res, {
-    message: `Route not found: ${req.method} ${req.originalUrl}`,
-    status: 404,
-    code: 'NOT_FOUND',
-  });
+  next();
 };
 
 /**
- * Global error handler middleware (must have 4 params for Express to treat it as such).
+ * errorHandler — Global Express error handler.
+ * Catches any error passed to next(err).
  */
-// eslint-disable-next-line no-unused-vars
-const globalErrorHandler = (err, req, res, _next) => {
-  // JWT errors
-  if (err.name === 'JsonWebTokenError' || err.name === 'NotBeforeError') {
-    return sendError(res, { message: 'Invalid token', status: 401, code: 'INVALID_TOKEN' });
-  }
-  if (err.name === 'TokenExpiredError') {
-    return sendError(res, { message: 'Token expired', status: 401, code: 'TOKEN_EXPIRED' });
-  }
+const errorHandler = (err, req, res, _next) => {
+  console.error('[ERROR]', err);
 
-  // Joi validation errors (thrown manually)
-  if (err.isJoi) {
-    return sendError(res, {
-      message: 'Validation error',
-      status: 400,
-      code: 'VALIDATION_ERROR',
-      details: err.details.map((d) => ({
-        field: d.context?.key,
-        message: d.message,
-      })),
+  // Duplicate SQLite constraint (UNIQUE violation)
+  if (err.code === 'SQLITE_CONSTRAINT_UNIQUE' || (err.message && err.message.includes('UNIQUE constraint failed'))) {
+    return res.status(409).json({
+      error: 'DUPLICATE_CONTACT',
+      message: 'Email or phone number is already in use.',
     });
   }
 
-  // Operational errors (thrown by our code)
-  if (err.isOperational) {
-    return sendError(res, {
-      message: err.message,
-      status: err.statusCode,
-      code: err.code,
-    });
-  }
+  const status = err.statusCode || err.status || 500;
+  const message = err.message || 'An unexpected error occurred.';
 
-  // Unknown / programmer errors — don't leak details
-  logger.error('Unhandled error', { error: err.message, stack: err.stack });
-  return sendError(res, {
-    message: 'An unexpected error occurred',
-    status: 500,
-    code: 'INTERNAL_ERROR',
+  res.status(status).json({ error: 'SERVER_ERROR', message });
+};
+
+/**
+ * notFound — 404 handler for unmatched routes.
+ */
+const notFound = (req, res) => {
+  res.status(404).json({
+    error: 'NOT_FOUND',
+    message: `Route ${req.method} ${req.originalUrl} not found.`,
   });
 };
 
-module.exports = { AppError, notFoundHandler, globalErrorHandler };
+module.exports = { validate, errorHandler, notFound };
