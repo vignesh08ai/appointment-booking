@@ -73,17 +73,12 @@ function buildWhereClause({ status, format, tournament, date }) {
   }
 
   if (date !== undefined) {
-    // Accept YYYY-MM-DD only
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      errors.push('date must be in YYYY-MM-DD format');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(Date.parse(date))) {
+      errors.push('Invalid date format. Expected YYYY-MM-DD.');
     } else {
       const dayStart = new Date(`${date}T00:00:00.000Z`);
       const dayEnd   = new Date(`${date}T23:59:59.999Z`);
-      if (isNaN(dayStart.getTime())) {
-        errors.push(`date "${date}" is not a valid calendar date`);
-      } else {
-        where.start_date = { [Op.between]: [dayStart, dayEnd] };
-      }
+      where.start_date = { [Op.between]: [dayStart, dayEnd] };
     }
   }
 
@@ -109,7 +104,9 @@ function parsePagination({ page, limit }) {
  */
 async function listMatches(req, res, next) {
   try {
-    const { status, format, tournament, date, page, limit } = req.query;
+    const { status, format, tournament, date } = req.query;
+    const page  = Math.max(1,   parseInt(req.query.page,  10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
 
     const { where, errors } = buildWhereClause({ status, format, tournament, date });
     if (errors.length > 0) {
@@ -141,6 +138,7 @@ async function listMatches(req, res, next) {
       },
     });
   } catch (err) {
+    if (!err.status) err.status = 500;
     next(err);
   }
 }
@@ -165,6 +163,7 @@ async function getMatchById(req, res, next) {
 
     return res.status(200).json({ success: true, data: { match } });
   } catch (err) {
+    if (!err.status) err.status = 500;
     next(err);
   }
 }
