@@ -1,40 +1,31 @@
 'use strict';
 
-const { Router } = require('express');
-const authController = require('./auth.controller');
+const express = require('express');
+const { body } = require('express-validator');
 const { validate } = require('../../middleware/validate');
-const { authRateLimiter } = require('../../middleware/rateLimiter');
-const { registerSchema, loginSchema, refreshSchema } = require('./auth.schemas');
+const { authenticate } = require('../../middleware/authenticate');
+const authController = require('./auth.controller');
 
-const router = Router();
+const router = express.Router();
 
-// POST /api/auth/register
-router.post(
-  '/register',
-  authRateLimiter,
-  validate(registerSchema),
-  authController.register
-);
-
-// POST /api/auth/login
+/**
+ * POST /api/auth/login
+ * Public – exchanges credentials for a JWT.
+ */
 router.post(
   '/login',
-  authRateLimiter,
-  validate(loginSchema),
+  [
+    body('email').isEmail().withMessage('Valid email is required.').normalizeEmail(),
+    body('password').notEmpty().withMessage('Password is required.'),
+  ],
+  validate,
   authController.login
 );
 
-// POST /api/auth/refresh
-router.post(
-  '/refresh',
-  validate(refreshSchema),
-  authController.refresh
-);
-
-// POST /api/auth/logout
-router.post(
-  '/logout',
-  authController.logout
-);
+/**
+ * POST /api/auth/logout
+ * Protected – revokes the current token.
+ */
+router.post('/logout', authenticate, authController.logout);
 
 module.exports = router;
