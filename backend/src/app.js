@@ -1,25 +1,19 @@
 'use strict';
 
-require('dotenv').config();
-
 const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
-const compression = require('compression');
-const cookieParser = require('cookie-parser');
 const morgan = require('morgan');
+const rateLimit = require('express-rate-limit');
 
-const { appConfig } = require('./config/app');
-const { initDb } = require('./config/database');
 const logger = require('./utils/logger');
-const { globalErrorHandler, notFoundHandler } = require('./middleware/errorHandler');
-const { globalRateLimiter } = require('./middleware/rateLimiter');
+const errorHandler = require('./middleware/errorHandler');
 
 // Route modules
-const authRoutes = require('./modules/auth/auth.routes');
-const userRoutes = require('./modules/users/user.routes');
-const projectRoutes = require('./modules/projects/project.routes');
-const taskRoutes = require('./modules/tasks/task.routes');
+const authRoutes = require('./routes/auth.routes');
+const patientRoutes = require('./routes/patient.routes');
+const doctorRoutes = require('./routes/doctor.routes');
+const appointmentRoutes = require('./routes/appointment.routes');
 
 const app = express();
 
@@ -29,23 +23,17 @@ app.use(helmet());
 // ─── CORS ─────────────────────────────────────────────────────────────────────
 app.use(
   cors({
-    origin: appConfig.corsOrigin,
+    origin: process.env.FRONTEND_URL || 'http://localhost:5173',
     credentials: true,
-    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
   })
 );
 
-// ─── Compression ──────────────────────────────────────────────────────────────
-app.use(compression());
-
 // ─── Body parsing ─────────────────────────────────────────────────────────────
-app.use(express.json({ limit: '1mb' }));
-app.use(express.urlencoded({ extended: true, limit: '1mb' }));
-app.use(cookieParser());
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 
 // ─── HTTP request logging ─────────────────────────────────────────────────────
-if (appConfig.env !== 'test') {
+if (process.env.NODE_ENV !== 'test') {
   app.use(
     morgan('combined', {
       stream: { write: (msg) => logger.http(msg.trim()) },
@@ -53,62 +41,43 @@ if (appConfig.env !== 'test') {
   );
 }
 
-// ─── Global rate limiter ──────────────────────────────────────────────────────
-app.use(globalRateLimiter);
+// ─── Rate limiters ────────────────────────────────────────────────────────────
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { status: 'error', message: 'Too many requests, please try again later.' },
+});
+
+const generalLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 500,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { status: 'error', message: 'Too many requests, please try again later.' },
+});
 
 // ─── Health check ─────────────────────────────────────────────────────────────
 app.get('/health', (_req, res) => {
   res.json({
     status: 'ok',
-    env: appConfig.env,
     timestamp: new Date().toISOString(),
   });
 });
 
 // ─── API Routes ───────────────────────────────────────────────────────────────
-app.use('/api/auth', authRoutes);
-app.use('/api/users', userRoutes);
-app.use('/api/projects', projectRoutes);
-app.use('/api/tasks', taskRoutes);
+app.use('/api/v1/auth', authLimiter, authRoutes);
+app.use('/api/v1/patients', generalLimiter, patientRoutes);
+app.use('/api/v1/doctors', generalLimiter, doctorRoutes);
+app.use('/api/v1/appointments', generalLimiter, appointmentRoutes);
 
 // ─── 404 handler ──────────────────────────────────────────────────────────────
-app.use(notFoundHandler);
+app.use((_req, res) => {
+  res.status(404).json({ status: 'error', message: 'Route not found.' });
+});
 
 // ─── Global error handler ─────────────────────────────────────────────────────
-app.use(globalErrorHandler);
+app.use(errorHandler);
 
-// ─── Start server ─────────────────────────────────────────────────────────────
-const startServer = async () => {
-  try {
-    await initDb();
-    const server = app.listen(appConfig.port, appConfig.host, () => {
-      logger.info(
-        `🚀 CodemieProject API running on http://${appConfig.host}:${appConfig.port} [${appConfig.env}]`
-      );
-    });
-
-    // Graceful shutdown
-    const shutdown = (signal) => {
-      logger.info(`${signal} received — shutting down gracefully`);
-      server.close(() => {
-        logger.info('HTTP server closed');
-        process.exit(0);
-      });
-      setTimeout(() => process.exit(1), 10_000);
-    };
-
-    process.on('SIGTERM', () => shutdown('SIGTERM'));
-    process.on('SIGINT', () => shutdown('SIGINT'));
-
-    return server;
-  } catch (err) {
-    logger.error('Failed to start server', { error: err.message });
-    process.exit(1);
-  }
-};
-
-if (require.main === module) {
-  startServer();
-}
-
-module.exports = { app, startServer };
+module.exports = app;
