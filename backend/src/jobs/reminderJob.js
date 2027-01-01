@@ -1,69 +1,72 @@
 'use strict';
 
 const cron = require('node-cron');
-const config = require('../config');
-const AppointmentModel = require('../models/appointmentModel');
-const notifService = require('../services/notificationService');
+const { getDb } = require('../config/database');
+const { sendNotification } = require('../modules/notification/notification.service');
 
 /**
- * reminderJob — scans for appointments due for a 24-hour reminder and sends them.
+ * Reminder worker – runs every 5 minutes.
+ * Finds all CONFIRMED appointments whose start_time falls within the
+ * 24-hour reminder window and for which a REMINDER notification has not
+ * yet been sent (SENT status in notification_log).
  *
- * Idempotency: AppointmentModel.findDueForReminder() excludes appointments
- * that already have a sent reminder notification, so double-sends are prevented
- * even if the cron fires multiple times within the tolerance window.
- *
- * Window tolerance is set to (REMINDER_CRON frequency + 1 minute) to avoid
- * missing appointments at window boundaries.
+ * REQ05: Automated reminders sent 24 hours prior; not sent for CANCELED appointments.
  */
-const runReminderJob = async () => {
-  console.log('[ReminderJob] Running reminder check…');
-
-  // 10-minute tolerance window (safe for a */5 cron schedule)
-  const appointments = AppointmentModel.findDueForReminder(10);
-
-  if (appointments.length === 0) {
-    console.log('[ReminderJob] No reminders due.');
-    return;
-  }
-
-  console.log(`[ReminderJob] Found ${appointments.length} appointment(s) to remind.`);
-
-  for (const appt of appointments) {
+function startReminderJob() {
+  // Run every 5 minutes
+  cron.schedule('*/5 * * * *', async () => {
     try {
-      await notifService.sendReminder({
-        appointmentId: appt.id,
-        patient: {
-          id: appt.patient_id,
-          name: appt.patient_name,
-          email: appt.patient_email,
-          phone: appt.patient_phone,
-        },
-        doctorName: appt.doctor_name,
-        scheduledTime: appt.scheduled_time,
-      });
+      const db = getDb();
+      const now         = new Date();
+      const windowStart = new Date(now.getTime() + 23 * 60 * 60 * 1000);
+      const windowEnd   = new Date(now.getTime() + 25 * 60 * 60 * 1000);
+
+      /**
+       * Select CONFIRMED appointments within the 24h window that do NOT yet have
+       * a SENT REMINDER notification (idempotency guard).
+       */
+      const appointments = db.prepare(`
+        SELECT
+          a.id, a.patient_id, a.doctor_id, a.slot_id, a.status,
+          d.display_name AS doctor_name, d.specialty,
+          s.start_time, s.end_time
+        FROM appointments a
+        JOIN doctors  d ON d.id = a.doctor_id
+        JOIN slots    s ON s.id = a.slot_id
+        WHERE a.status = 'CONFIRMED'
+          AND s.start_time >= ?
+          AND s.start_time <  ?
+          AND NOT EXISTS (
+            SELECT 1 FROM notification_log nl
+            WHERE nl.appointment_id = a.id
+              AND nl.type    = 'REMINDER'
+              AND nl.status  = 'SENT'
+          )
+      `).all(windowStart.toISOString(), windowEnd.toISOString());
+
+      if (appointments.length === 0) return;
+
+      console.log(`[ReminderJob] Processing ${appointments.length} reminder(s)...`);
+
+      for (const appt of appointments) {
+        const patient = db
+          .prepare('SELECT * FROM patients WHERE id = ?')
+          .get(appt.patient_id);
+        if (!patient) continue;
+
+        try {
+          await sendNotification({ appointment: appt, patient, type: 'REMINDER' });
+          console.log(`[ReminderJob] Sent reminder for appointment ${appt.id}`);
+        } catch (err) {
+          console.error(`[ReminderJob] Failed reminder for appointment ${appt.id}:`, err.message);
+        }
+      }
     } catch (err) {
-      // Log but don't abort the loop — process remaining appointments
-      console.error(`[ReminderJob] Failed for appointment ${appt.id}:`, err.message);
+      console.error('[ReminderJob] Unexpected error:', err.message);
     }
-  }
+  });
 
-  console.log('[ReminderJob] Done.');
-};
+  console.log('[ReminderJob] Reminder scheduler started (runs every 5 minutes).');
+}
 
-/**
- * Start the reminder cron job.
- * Called once from server.js on startup.
- */
-const startReminderJob = () => {
-  const schedule = config.reminderCron;
-
-  if (!cron.validate(schedule)) {
-    console.error(`[ReminderJob] Invalid cron schedule: "${schedule}". Job not started.`);
-    return;
-  }
-
-  console.log(`[ReminderJob] Scheduler started (cron: ${schedule})`);
-  cron.schedule(schedule, runReminderJob);
-};
-
-module.exports = { startReminderJob, runReminderJob };
+module.exports = { startReminderJob };
