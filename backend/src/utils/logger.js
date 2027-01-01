@@ -1,37 +1,34 @@
 'use strict';
 
 const { createLogger, format, transports } = require('winston');
-const { appConfig } = require('../config/app');
 
 const { combine, timestamp, errors, json, colorize, printf } = format;
+
+const isProduction = process.env.NODE_ENV === 'production';
+const isTest = process.env.NODE_ENV === 'test';
 
 const devFormat = combine(
   colorize(),
   timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
   errors({ stack: true }),
-  printf(({ level, message, timestamp: ts, stack, ...meta }) => {
-    const metaStr =
-      Object.keys(meta).length > 0 ? ` ${JSON.stringify(meta)}` : '';
+  printf(({ level, message, timestamp: ts, stack }) => {
     return stack
-      ? `${ts} [${level}]: ${message}\n${stack}${metaStr}`
-      : `${ts} [${level}]: ${message}${metaStr}`;
+      ? `${ts} [${level}]: ${message}\n${stack}`
+      : `${ts} [${level}]: ${message}`;
   })
 );
 
 const prodFormat = combine(
-  timestamp(),
+  timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
   errors({ stack: true }),
   json()
 );
 
 const logger = createLogger({
-  level: appConfig.log.level,
-  format: appConfig.env === 'production' ? prodFormat : devFormat,
+  level: isProduction ? 'info' : 'debug',
+  format: isProduction ? prodFormat : devFormat,
   transports: [new transports.Console()],
-  silent: appConfig.env === 'test',
+  silent: isTest,
 });
-
-// Add http level (used by morgan)
-logger.http = (message) => logger.log('http', message);
 
 module.exports = logger;
